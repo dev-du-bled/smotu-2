@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { BrowserRouter, Route, Routes, useLocation } from "react-router-dom";
+import type { EmailAuthInput } from "./components/AuthForm";
 import { Footer } from "./components/Footer";
 import { Header } from "./components/Header";
 import { Shell, Surface } from "./components/ui";
@@ -29,16 +30,11 @@ import { PlayPage } from "./pages/PlayPage";
 import { ProfilePage } from "./pages/ProfilePage";
 import { ShopPage } from "./pages/ShopPage";
 import { TimedPage } from "./pages/TimedPage";
-import { apiJson, clearApiCache } from "./lib/api";
+import { ApiCacheProvider, apiJson } from "./lib/api";
+import { authReturnPath } from "./lib/auth-return";
 import { authClient, type AuthUser } from "./lib/auth";
 import { capturePageview, identifyPostHogUser } from "./lib/posthog";
 import type { ShopItemId } from "../shared/game";
-
-type EmailAuthInput = {
-  email: string;
-  name?: string;
-  password: string;
-};
 
 const DEFAULT_TITLE = "Smotu — le mot à deviner avec classement global";
 const DEFAULT_DESCRIPTION =
@@ -116,49 +112,27 @@ function PostHogPageviews() {
   return null;
 }
 
-function safeAuthReturnTo(value: string | null): string | null {
-  if (!value || !value.startsWith("/") || value.startsWith("//")) {
-    return null;
-  }
-
-  return value;
-}
-
 function currentAuthReturnTo(): string {
-  const searchParams = new URLSearchParams(window.location.search);
-  const explicitReturnTo = safeAuthReturnTo(searchParams.get("returnTo"));
-
-  if (
-    (window.location.pathname === "/auth" ||
-      window.location.pathname === "/auth/error") &&
-    explicitReturnTo
-  ) {
-    return explicitReturnTo;
+  const { pathname, search, hash } = window.location;
+  if (pathname === "/auth" || pathname === "/auth/error") {
+    const searchParams = new URLSearchParams(search);
+    return authReturnPath(searchParams.get("returnTo")) ?? "/profile";
   }
 
-  return `${window.location.pathname}${window.location.search}`;
+  return authReturnPath(`${pathname}${search}${hash}`) ?? "/profile";
 }
 
-function useSignIn() {
-  return async () => {
-    const returnTo = currentAuthReturnTo();
-
-    await authClient.signIn.social({
-      provider: "google",
-      callbackURL: returnTo,
-      errorCallbackURL: `/auth/error?returnTo=${encodeURIComponent(returnTo)}`,
-    });
-  };
+async function signIn() {
+  const returnTo = currentAuthReturnTo();
+  await authClient.signIn.social({
+    provider: "google",
+    callbackURL: returnTo,
+    errorCallbackURL: `/auth/error?returnTo=${encodeURIComponent(returnTo)}`,
+  });
 }
 
-function HomeRoute({
-  enabled,
-  onSignIn,
-}: {
-  enabled: boolean;
-  onSignIn: () => void | Promise<void>;
-}) {
-  const daily = useDailyGame(enabled);
+function HomeRoute({ signedIn }: { signedIn: boolean }) {
+  const daily = useDailyGame(signedIn);
   const leaderboard = useGlobalLeaderboard(true);
 
   return (
@@ -173,17 +147,14 @@ function HomeRoute({
 
 function PlayRoute({
   confettiSkin,
-  enabled,
   onSignIn,
   signedIn,
 }: {
-  authLoading: boolean;
   confettiSkin?: ShopItemId;
-  enabled: boolean;
   onSignIn: () => void | Promise<void>;
   signedIn: boolean;
 }) {
-  const daily = useDailyGame(enabled);
+  const daily = useDailyGame(signedIn);
 
   return (
     <PlayPage
@@ -222,17 +193,15 @@ function TimedRoute({
 function MastermindRoute({
   authLoading,
   confettiSkin,
-  enabled,
   onSignIn,
   signedIn,
 }: {
   authLoading: boolean;
   confettiSkin?: ShopItemId;
-  enabled: boolean;
   onSignIn: () => void | Promise<void>;
   signedIn: boolean;
 }) {
-  const mastermind = useMastermindGame(enabled);
+  const mastermind = useMastermindGame(signedIn);
 
   return (
     <MastermindPage
@@ -247,14 +216,12 @@ function MastermindRoute({
 
 function ShopRoute({
   authLoading,
-  enabled,
   signedIn,
 }: {
   authLoading: boolean;
-  enabled: boolean;
   signedIn: boolean;
 }) {
-  const shop = useShop(enabled);
+  const shop = useShop(signedIn);
 
   return (
     <ShopPage
@@ -270,14 +237,12 @@ function ShopRoute({
 
 function InventoryRoute({
   authLoading,
-  enabled,
   signedIn,
 }: {
   authLoading: boolean;
-  enabled: boolean;
   signedIn: boolean;
 }) {
-  const shop = useShop(enabled);
+  const shop = useShop(signedIn);
 
   return (
     <InventoryPage
@@ -294,8 +259,6 @@ function LeaderboardRoute({
   onSignIn,
   signedIn,
 }: {
-  authLoading: boolean;
-  enabled: boolean;
   onSignIn: () => void | Promise<void>;
   signedIn: boolean;
 }) {
@@ -313,14 +276,12 @@ function LeaderboardRoute({
 
 function ProfileRoute({
   authLoading,
-  enabled,
   onSignIn,
   onSignOut,
   signedIn,
   user,
 }: {
   authLoading: boolean;
-  enabled: boolean;
   onSignIn: () => void | Promise<void>;
   onSignOut: () => void | Promise<void>;
   signedIn: boolean;
@@ -342,7 +303,6 @@ function ProfileRoute({
 
   return (
     <SignedInProfileRoute
-      enabled={enabled}
       onSignIn={onSignIn}
       onSignOut={onSignOut}
       user={user}
@@ -351,17 +311,15 @@ function ProfileRoute({
 }
 
 function SignedInProfileRoute({
-  enabled,
   onSignIn,
   onSignOut,
   user,
 }: {
-  enabled: boolean;
   onSignIn: () => void | Promise<void>;
   onSignOut: () => void | Promise<void>;
   user?: AuthUser;
 }) {
-  const profile = useProfileStats(enabled, user?.id);
+  const profile = useProfileStats(true, user?.id);
 
   return (
     <ProfilePage
@@ -386,13 +344,21 @@ function authUserRole(user: AuthUser | undefined): string {
 
 export function App() {
   const session = authClient.useSession();
+
+  return (
+    <ApiCacheProvider userId={session.data?.user.id}>
+      <AppContent session={session} />
+    </ApiCacheProvider>
+  );
+}
+
+function AppContent({ session }: { session: ReturnType<typeof authClient.useSession> }) {
   const user = session.data?.user;
   const signedIn = Boolean(user);
   const isAdmin = authUserRole(user) === "admin";
   const headerStats = useProfileStats(signedIn, user?.id);
   const publicAvatar = headerStats.data.publicAvatar;
-  const [headerPoints, setHeaderPoints] = useState(0);
-  const signIn = useSignIn();
+  const refetchHeaderStats = headerStats.refetch;
   const signInWithEmail = async ({ email, password }: EmailAuthInput) => {
     const response = await authClient.signIn.email({ email, password });
     if (response.error) {
@@ -412,7 +378,6 @@ export function App() {
     await session.refetch();
   };
   const signOut = async () => {
-    clearApiCache();
     await authClient.signOut();
   };
   const changeTheme = async (itemId: ShopItemId) => {
@@ -423,24 +388,12 @@ export function App() {
       method: "POST",
       body: JSON.stringify({ slot: "theme", itemId }),
     });
-    await headerStats.refetch();
+    await refetchHeaderStats();
   };
 
   useEffect(() => {
     identifyPostHogUser(signedIn ? user : undefined);
   }, [signedIn, user]);
-
-  useEffect(() => {
-    if (signedIn) {
-      setHeaderPoints(headerStats.data.inventory.balance);
-    }
-  }, [headerStats.data.inventory.balance, signedIn]);
-
-  useEffect(() => {
-    if (!signedIn) {
-      setHeaderPoints(0);
-    }
-  }, [signedIn]);
 
   useEffect(() => {
     function onScore() {
@@ -450,12 +403,12 @@ export function App() {
       if (!signedIn) {
         return;
       }
-      void headerStats.refetch();
+      void refetchHeaderStats();
     }
 
     window.addEventListener("smotu:score", onScore);
     return () => window.removeEventListener("smotu:score", onScore);
-  }, [headerStats, signedIn]);
+  }, [refetchHeaderStats, signedIn]);
 
   return (
     <BrowserRouter>
@@ -468,7 +421,7 @@ export function App() {
             loading={session.isPending}
             onThemeChange={changeTheme}
             ownedThemeIds={headerStats.data.inventory.ownedThemeIds}
-            points={headerPoints}
+            points={headerStats.data.inventory.balance}
             pointsLoading={signedIn && headerStats.loading}
             signedIn={signedIn}
             themeId={publicAvatar.themeId}
@@ -479,15 +432,13 @@ export function App() {
             <Routes>
               <Route
                 path="/"
-                element={<HomeRoute enabled={signedIn} onSignIn={signIn} />}
+                element={<HomeRoute signedIn={signedIn} />}
               />
               <Route
                 path="/play"
                 element={
                   <PlayRoute
-                    authLoading={session.isPending}
                     confettiSkin={signedIn ? publicAvatar.confettiId : undefined}
-                    enabled={signedIn}
                     signedIn={signedIn}
                     onSignIn={signIn}
                   />
@@ -518,7 +469,6 @@ export function App() {
                   <MastermindRoute
                     authLoading={session.isPending}
                     confettiSkin={signedIn ? publicAvatar.confettiId : undefined}
-                    enabled={signedIn}
                     signedIn={signedIn}
                     onSignIn={signIn}
                   />
@@ -529,7 +479,6 @@ export function App() {
                 element={
                   <ShopRoute
                     authLoading={session.isPending}
-                    enabled={signedIn}
                     signedIn={signedIn}
                   />
                 }
@@ -539,7 +488,6 @@ export function App() {
                 element={
                   <InventoryRoute
                     authLoading={session.isPending}
-                    enabled={signedIn}
                     signedIn={signedIn}
                   />
                 }
@@ -548,8 +496,6 @@ export function App() {
                 path="/leaderboard"
                 element={
                   <LeaderboardRoute
-                    authLoading={session.isPending}
-                    enabled={signedIn}
                     signedIn={signedIn}
                     onSignIn={signIn}
                   />
@@ -577,8 +523,8 @@ export function App() {
                 path="/profile"
                 element={
                   <ProfileRoute
+                    key={user?.id}
                     authLoading={session.isPending}
-                    enabled={signedIn}
                     signedIn={signedIn}
                     onSignIn={signIn}
                     onSignOut={signOut}
@@ -590,6 +536,7 @@ export function App() {
                 path="/admin"
                 element={
                   <AdminPage
+                    key={user?.id}
                     authLoading={session.isPending}
                     signedIn={signedIn}
                   />
@@ -612,7 +559,7 @@ export function App() {
               <Route path="*" element={<NotFoundPage />} />
             </Routes>
           </div>
-          <Footer signedIn={signedIn} onSignIn={signIn} />
+          <Footer key={user?.id} signedIn={signedIn} onSignIn={signIn} />
         </Surface>
       </Shell>
     </BrowserRouter>

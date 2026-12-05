@@ -75,11 +75,9 @@ import { createAuth, type Env } from "./auth";
 type AuthUser = {
   authUserId: string;
   email?: string;
-  googleAccountId?: string;
   name: string;
   role?: string | null;
   sessionId: string;
-  sessionToken: string;
   userId: string;
 };
 
@@ -158,10 +156,13 @@ function securityHeaders(): HeadersInit {
   };
 }
 
-function withSecurityHeaders(response: Response): Response {
+function withSecurityHeaders(response: Response, isApi = false): Response {
   const headers = new Headers(response.headers);
   for (const [name, value] of Object.entries(securityHeaders())) {
     headers.set(name, value);
+  }
+  if (isApi) {
+    headers.set("Cache-Control", "no-store");
   }
   return new Response(response.body, {
     status: response.status,
@@ -170,19 +171,23 @@ function withSecurityHeaders(response: Response): Response {
   });
 }
 
-function json(value: unknown, init?: ResponseInit): Response {
+function json(value: unknown, status = 200): Response {
   return new Response(JSON.stringify(value), {
-    ...init,
-    headers: {
-      ...securityHeaders(),
-      "Content-Type": "application/json; charset=utf-8",
-      ...init?.headers,
-    },
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8" },
   });
 }
 
-function error(message: string, status = 400): Response {
-  return json({ error: message }, { status });
+class ApiError extends Error {
+  constructor(message: string, readonly status = 400) {
+    super(message);
+  }
+}
+
+function requireRecordedGuess(result: D1Result): void {
+  if (!result.meta.changes) {
+    throw new ApiError("La manche a changé. Vérifie la grille avant de rejouer.", 409);
+  }
 }
 
 async function ensureSchema(db: Db): Promise<void> {
@@ -399,10 +404,7 @@ async function requireUser(request: Request, env: Env): Promise<AuthUser> {
   });
 
   if (!session) {
-    throw new Response(JSON.stringify({ error: "Unauthorized" }), {
-      status: 401,
-      headers: { "Content-Type": "application/json; charset=utf-8" },
-    });
+    throw new ApiError("Unauthorized", 401);
   }
 
   const accountId = await googleAccountId(env, session.user.id);
@@ -410,13 +412,11 @@ async function requireUser(request: Request, env: Env): Promise<AuthUser> {
 
   return {
     authUserId: session.user.id,
-    googleAccountId: accountId,
     userId,
     name: fallbackName(userId),
     email: session.user.email,
     role: "role" in session.user ? String(session.user.role ?? "") : undefined,
     sessionId: session.session.id,
-    sessionToken: session.session.token,
   };
 }
 
@@ -466,10 +466,7 @@ async function requireAdmin(
   const role = row?.role ?? user.role ?? "user";
 
   if (role !== "admin" && !configuredAdmins.has(user.authUserId)) {
-    throw new Response(JSON.stringify({ error: "Admin requis." }), {
-      status: 403,
-      headers: { "Content-Type": "application/json; charset=utf-8" },
-    });
+    throw new ApiError("Admin requis.", 403);
   }
 
   return { ...user, role };
@@ -529,7 +526,7 @@ async function setUsername(
 ): Promise<{ username: string }> {
   const username = cleanUsername(raw);
   if (username.length < 2) {
-    throw new Error("Le pseudo doit faire au moins deux caractères.");
+    throw new ApiError("Le pseudo doit faire au moins deux caractères.");
   }
 
   const timestamp = now();
@@ -841,10 +838,10 @@ async function submitDailyGuess(
   const dateKey = todayKey();
 
   if (guess.length !== WORD_LENGTH) {
-    throw new Error("Le mot doit faire cinq lettres.");
+    throw new ApiError("Le mot doit faire cinq lettres.");
   }
   if (!isKnownWord(guess, WORD_LENGTH)) {
-    throw new Error("Ce mot n'est pas dans le dictionnaire.");
+    throw new ApiError("Ce mot n'est pas dans le dictionnaire.");
   }
 
   const row = await dailyGameRow(db, user.userId, dateKey);
@@ -874,7 +871,7 @@ async function submitDailyGuess(
   const attempts = [...previous, attempt];
 
   if (row) {
-    await db
+    const updated = await db
       .update(dailyGamesTable)
       .set({
         userName: user.name,
@@ -883,10 +880,11 @@ async function submitDailyGuess(
         score: solved ? score : row.score,
         updatedAt: timestamp,
       })
-      .where(eq(dailyGamesTable.id, row.id))
+      .where(and(eq(dailyGamesTable.id, row.id), eq(dailyGamesTable.attempts, row.attempts)))
       .run();
+    requireRecordedGuess(updated);
   } else {
-    await db
+    const inserted = await db
       .insert(dailyGamesTable)
       .values({
         id: crypto.randomUUID(),
@@ -899,7 +897,9 @@ async function submitDailyGuess(
         createdAt: timestamp,
         updatedAt: timestamp,
       })
+      .onConflictDoNothing({ target: [dailyGamesTable.userId, dailyGamesTable.dateKey] })
       .run();
+    requireRecordedGuess(inserted);
   }
 
   return getDailyGame(db, user);
@@ -910,34 +910,16 @@ async function startEndlessGame(
   user: AuthUser,
   rawWordLength: unknown = WORD_LENGTH,
 ): Promise<EndlessGameState> {
-  const active = await activeEndlessGame(db, user.userId);
-  const played = await gamesPlayed(db, user.userId);
   const wordLength = normalizeWordLength(rawWordLength);
-
-  if (active) {
-    return toEndlessGameState(active, played);
-  }
-
-  const gameId = crypto.randomUUID();
   const timestamp = now();
-
-  await db
-    .insert(endlessGamesTable)
-    .values({
-      id: gameId,
-      userId: user.userId,
-      userName: user.name,
-      answer: randomWord(wordLength),
-      status: "active",
-      score: 0,
-      attempts: "[]",
-      createdAt: timestamp,
-      updatedAt: timestamp,
-    })
-    .run();
-
-  const game = await latestEndlessGame(db, user.userId);
-  return toEndlessGameState(game, played + 1);
+  await db.run(sql`
+    INSERT INTO ${endlessGamesTable} (id, user_id, user_name, answer, created_at, updated_at)
+    SELECT ${crypto.randomUUID()}, ${user.userId}, ${user.name}, ${randomWord(wordLength)}, ${timestamp}, ${timestamp}
+    WHERE NOT EXISTS (
+      SELECT 1 FROM ${endlessGamesTable} WHERE user_id = ${user.userId} AND status = 'active'
+    )
+  `);
+  return getEndlessGame(db, user);
 }
 
 async function submitEndlessGuess(
@@ -950,13 +932,13 @@ async function submitEndlessGuess(
   const guess = normalizeGuess(rawGuess, wordLength);
 
   if (!game) {
-    throw new Error("Lance une manche libre avant de jouer.");
+    throw new ApiError("Lance une manche libre avant de jouer.");
   }
   if (guess.length !== wordLength) {
-    throw new Error(`Le mot doit faire ${wordLength} lettres.`);
+    throw new ApiError(`Le mot doit faire ${wordLength} lettres.`);
   }
   if (!isKnownWord(guess, wordLength)) {
-    throw new Error("Ce mot n'est pas dans le dictionnaire.");
+    throw new ApiError("Ce mot n'est pas dans le dictionnaire.");
   }
 
   const previous = parseAttempts(game.attempts);
@@ -993,7 +975,7 @@ async function submitEndlessGuess(
     gameScore = -getEndlessLossPenalty(wordLength);
   }
 
-  await db
+  const updated = await db
     .update(endlessGamesTable)
     .set({
       attempts: JSON.stringify(attempts),
@@ -1001,8 +983,13 @@ async function submitEndlessGuess(
       score: gameScore,
       updatedAt: timestamp,
     })
-    .where(eq(endlessGamesTable.id, game.id))
+    .where(and(
+      eq(endlessGamesTable.id, game.id),
+      eq(endlessGamesTable.status, "active"),
+      eq(endlessGamesTable.attempts, game.attempts),
+    ))
     .run();
+  requireRecordedGuess(updated);
 
   return getEndlessGame(db, user);
 }
@@ -1014,7 +1001,7 @@ async function abandonEndlessGame(
   const game = await activeEndlessGame(db, user.userId);
 
   if (!game) {
-    throw new Error("Aucune manche libre active à abandonner.");
+    throw new ApiError("Aucune manche libre active à abandonner.");
   }
 
   await db
@@ -1024,7 +1011,7 @@ async function abandonEndlessGame(
       status: "abandoned",
       updatedAt: now(),
     })
-    .where(eq(endlessGamesTable.id, game.id))
+    .where(and(eq(endlessGamesTable.id, game.id), eq(endlessGamesTable.status, "active")))
     .run();
 
   return getEndlessGame(db, user);
@@ -1034,33 +1021,15 @@ async function startMastermindGame(
   db: Db,
   user: AuthUser,
 ): Promise<MastermindGameState> {
-  const active = await activeMastermindGame(db, user.userId);
-  const played = await mastermindGamesPlayed(db, user.userId);
-
-  if (active) {
-    return toMastermindGameState(active, played);
-  }
-
-  const gameId = crypto.randomUUID();
   const timestamp = now();
-
-  await db
-    .insert(mastermindGamesTable)
-    .values({
-      id: gameId,
-      userId: user.userId,
-      userName: user.name,
-      answer: randomMastermindAnswer(),
-      status: "active",
-      score: 0,
-      attempts: "[]",
-      createdAt: timestamp,
-      updatedAt: timestamp,
-    })
-    .run();
-
-  const game = await latestMastermindGame(db, user.userId);
-  return toMastermindGameState(game, played + 1);
+  await db.run(sql`
+    INSERT INTO ${mastermindGamesTable} (id, user_id, user_name, answer, created_at, updated_at)
+    SELECT ${crypto.randomUUID()}, ${user.userId}, ${user.name}, ${randomMastermindAnswer()}, ${timestamp}, ${timestamp}
+    WHERE NOT EXISTS (
+      SELECT 1 FROM ${mastermindGamesTable} WHERE user_id = ${user.userId} AND status = 'active'
+    )
+  `);
+  return getMastermindGame(db, user);
 }
 
 async function submitMastermindGuess(
@@ -1072,10 +1041,10 @@ async function submitMastermindGuess(
   const guess = normalizeMastermindGuess(rawGuess);
 
   if (!game) {
-    throw new Error("Lance une manche Mastermind avant de jouer.");
+    throw new ApiError("Lance une manche Mastermind avant de jouer.");
   }
   if (guess.length !== MASTERMIND_CODE_LENGTH) {
-    throw new Error("Le code doit contenir quatre couleurs.");
+    throw new ApiError("Le code doit contenir quatre couleurs.");
   }
 
   const previous = parseMastermindAttempts(game.attempts);
@@ -1115,7 +1084,7 @@ async function submitMastermindGuess(
     gameScore = 0;
   }
 
-  await db
+  const updated = await db
     .update(mastermindGamesTable)
     .set({
       attempts: JSON.stringify(attempts),
@@ -1123,8 +1092,13 @@ async function submitMastermindGuess(
       score: gameScore,
       updatedAt: timestamp,
     })
-    .where(eq(mastermindGamesTable.id, game.id))
+    .where(and(
+      eq(mastermindGamesTable.id, game.id),
+      eq(mastermindGamesTable.status, "active"),
+      eq(mastermindGamesTable.attempts, game.attempts),
+    ))
     .run();
+  requireRecordedGuess(updated);
 
   return getMastermindGame(db, user);
 }
@@ -1136,13 +1110,13 @@ async function abandonMastermindGame(
   const game = await activeMastermindGame(db, user.userId);
 
   if (!game) {
-    throw new Error("Aucune manche Mastermind active à abandonner.");
+    throw new ApiError("Aucune manche Mastermind active à abandonner.");
   }
 
   await db
     .update(mastermindGamesTable)
     .set({ score: 0, status: "abandoned", updatedAt: now() })
-    .where(eq(mastermindGamesTable.id, game.id))
+    .where(and(eq(mastermindGamesTable.id, game.id), eq(mastermindGamesTable.status, "active")))
     .run();
 
   return getMastermindGame(db, user);
@@ -1794,7 +1768,7 @@ async function publicPlayerProfile(
 ): Promise<PublicPlayerProfile> {
   const targetUserId = await internalUserIdFromPublicId(db, publicId);
   if (!targetUserId) {
-    throw new Error("Joueur introuvable.");
+    throw new ApiError("Joueur introuvable.", 404);
   }
 
   const [stats, status] = await Promise.all([
@@ -1986,21 +1960,21 @@ async function requestFriend(
 ): Promise<FriendsState> {
   const targetUserId = await resolveFriendTargetUserId(db, rawTarget);
   if (!targetUserId) {
-    throw new Error("Joueur introuvable.");
+    throw new ApiError("Joueur introuvable.", 404);
   }
 
   const status = await friendshipStatus(db, user.userId, targetUserId);
   if (status === "self") {
-    throw new Error("Tu ne peux pas t'envoyer une demande.");
+    throw new ApiError("Tu ne peux pas t'envoyer une demande.");
   }
   if (status === "friend") {
-    throw new Error("Ce joueur est déjà dans tes amis.");
+    throw new ApiError("Ce joueur est déjà dans tes amis.");
   }
   if (status === "outgoing") {
-    throw new Error("Demande déjà envoyée.");
+    throw new ApiError("Demande déjà envoyée.");
   }
   if (status === "incoming") {
-    throw new Error("Ce joueur t'a déjà envoyé une demande.");
+    throw new ApiError("Ce joueur t'a déjà envoyé une demande.");
   }
 
   const timestamp = now();
@@ -2042,7 +2016,7 @@ async function respondFriendRequest(
     : null;
 
   if (!request) {
-    throw new Error("Demande d'ami introuvable.");
+    throw new ApiError("Demande d'ami introuvable.", 404);
   }
 
   const timestamp = now();
@@ -2083,7 +2057,7 @@ async function removeFriend(
 ): Promise<FriendsState> {
   const targetUserId = await resolveFriendTargetUserId(db, rawPublicId);
   if (!targetUserId) {
-    throw new Error("Joueur introuvable.");
+    throw new ApiError("Joueur introuvable.", 404);
   }
 
   await db
@@ -2256,7 +2230,7 @@ async function adminUserGames(
   return { userId, games: games.slice(0, ADMIN_GAMES_LIMIT) };
 }
 
-async function adminOverview(user: AuthUser) {
+function adminOverview(user: AuthUser) {
   const dateKey = todayKey();
 
   return {
@@ -2268,7 +2242,6 @@ async function adminOverview(user: AuthUser) {
     },
     currentSession: {
       id: user.sessionId,
-      token: user.sessionToken,
     },
     today: {
       dateKey,
@@ -2299,7 +2272,7 @@ async function adminUsernames(
     .where(inArray(usersTable.authUserId, ids))
     .all();
 
-  const names: Record<string, string> = {};
+  const names: Record<string, string> = Object.create(null);
   for (const row of rows) {
     if (row.authUserId && row.username) {
       names[row.authUserId] = row.username;
@@ -2580,7 +2553,7 @@ async function buyShopItem(
   const item = SHOP_ITEMS.find((candidate) => candidate.id === itemId);
 
   if (!item) {
-    throw new Error("Article boutique introuvable.");
+    throw new ApiError("Article boutique introuvable.", 404);
   }
 
   const inventory = await shopInventory(db, user);
@@ -2588,10 +2561,10 @@ async function buyShopItem(
     ? item.price
     : Math.ceil((item.price * (100 - inventory.loyaltyDiscount)) / 100);
   if (!item.repeatable && inventory.ownedItemIds.includes(item.id)) {
-    throw new Error("Cet article est déjà dans ton inventaire.");
+    throw new ApiError("Cet article est déjà dans ton inventaire.");
   }
   if (inventory.balance < price) {
-    throw new Error("Solde de smotucoins insuffisant.");
+    throw new ApiError("Solde de smotucoins insuffisant.");
   }
 
   await db
@@ -2624,15 +2597,15 @@ async function equipShopItem(
   const slot = normalizeShopSlot(rawSlot) ?? item?.slot;
 
   if (!item || !itemId || !slot || item.slot !== slot) {
-    throw new Error("Cosmétique impossible à équiper.");
+    throw new ApiError("Cosmétique impossible à équiper.");
   }
   if (item.category === "hint") {
-    throw new Error("Les indices ne peuvent pas être équipés.");
+    throw new ApiError("Les indices ne peuvent pas être équipés.");
   }
 
   const inventory = await shopInventory(db, user);
   if (!inventory.ownedItemIds.includes(itemId)) {
-    throw new Error("Tu dois acheter cet article avant de l'équiper.");
+    throw new ApiError("Tu dois acheter cet article avant de l'équiper.");
   }
 
   await setShopEquipment(db, user.userId, slot, itemId);
@@ -2663,10 +2636,10 @@ async function verifyRecaptcha(
   request: Request,
 ): Promise<void> {
   if (!env.RECAPTCHA_SECRET_KEY) {
-    throw new Error("Clé secrète Google reCAPTCHA manquante côté worker.");
+    throw new ApiError("Service de soumission indisponible.", 503);
   }
   if (!token) {
-    throw new Error("Validation anti-spam requise.");
+    throw new ApiError("Validation anti-spam requise.");
   }
 
   const form = new FormData();
@@ -2684,8 +2657,8 @@ async function verifyRecaptcha(
   const result = (await response.json().catch(() => ({}))) as {
     success?: boolean;
   };
-  if (!result.success) {
-    throw new Error("Validation Google reCAPTCHA refusée.");
+  if (!response.ok || result?.success !== true) {
+    throw new ApiError("Validation Google reCAPTCHA refusée.");
   }
 }
 
@@ -2698,27 +2671,27 @@ async function submitPromptSuggestion(
   rawCaptchaToken: unknown,
 ): Promise<{ remainingToday: number; balance: number; promptCost: number }> {
   if (!env.DISCORD_PROMPT_WEBHOOK_URL) {
-    throw new Error("Webhook Discord non configuré côté worker.");
+    throw new ApiError("Service de soumission indisponible.", 503);
   }
 
   const prompt = String(rawPrompt ?? "").trim();
   if (prompt.length < 20) {
-    throw new Error("Le prompt doit contenir au moins 20 caractères.");
+    throw new ApiError("Le prompt doit contenir au moins 20 caractères.");
   }
   if (prompt.length > PROMPT_MAX_LENGTH) {
-    throw new Error(
+    throw new ApiError(
       `Le prompt doit faire ${PROMPT_MAX_LENGTH} caractères maximum.`,
     );
   }
 
   const submittedToday = await promptSubmissionsToday(db, user.userId);
   if (submittedToday >= PROMPT_SUBMISSION_LIMIT) {
-    throw new Error("Limite atteinte : 3 prompts par jour et par utilisateur.");
+    throw new ApiError("Limite atteinte : 3 prompts par jour et par utilisateur.");
   }
 
   const inventory = await shopInventory(db, user);
   if (inventory.balance < PROMPT_SUBMISSION_COST) {
-    throw new Error(
+    throw new ApiError(
       `Solde insuffisant : un prompt coûte ${PROMPT_SUBMISSION_COST} smotucoins.`,
     );
   }
@@ -2731,6 +2704,7 @@ async function submitPromptSuggestion(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       content: null,
+      allowed_mentions: { parse: [] },
       embeds: [
         {
           title: "Nouveau prompt Smotu",
@@ -2755,7 +2729,7 @@ async function submitPromptSuggestion(
   });
 
   if (!discordResponse.ok) {
-    throw new Error("Discord a refusé le webhook.");
+    throw new ApiError("Impossible de transmettre le prompt.", 502);
   }
 
   await db
@@ -2778,20 +2752,49 @@ async function submitPromptSuggestion(
   };
 }
 
+const MAX_JSON_BODY_BYTES = 32 * 1024;
+
 async function requestBody(request: Request): Promise<Record<string, unknown>> {
   if (!request.body) {
     return {};
   }
 
-  const contentType = request.headers.get("content-type") ?? "";
-  if (!contentType.toLowerCase().includes("application/json")) {
-    throw new Error("Content-Type JSON requis.");
+  const contentType = request.headers.get("content-type")?.split(";", 1)[0];
+  if (contentType?.trim().toLowerCase() !== "application/json") {
+    throw new ApiError("Content-Type JSON requis.", 415);
+  }
+  if (Number(request.headers.get("content-length")) > MAX_JSON_BODY_BYTES) {
+    throw new ApiError("Corps de requête trop volumineux.", 413);
   }
 
-  const value = await request.json().catch(() => ({}));
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
+  const reader = request.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let bytes = 0;
+  let payload = "";
+  let value: unknown;
+  try {
+    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+      bytes += chunk.value.byteLength;
+      if (bytes > MAX_JSON_BODY_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        throw new ApiError("Corps de requête trop volumineux.", 413);
+      }
+      payload += decoder.decode(chunk.value, { stream: true });
+    }
+    value = JSON.parse(payload + decoder.decode());
+  } catch (reason) {
+    if (reason instanceof ApiError) {
+      throw reason;
+    }
+    throw new ApiError("Corps JSON invalide.");
+  } finally {
+    reader.releaseLock();
+  }
+
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new ApiError("Le corps JSON doit être un objet.");
+  }
+  return value as Record<string, unknown>;
 }
 
 function assertTrustedOrigin(request: Request): void {
@@ -2800,18 +2803,12 @@ function assertTrustedOrigin(request: Request): void {
   }
 
   const origin = request.headers.get("origin");
-  if (!origin) {
-    return;
-  }
-
-  if (origin !== new URL(request.url).origin) {
-    throw new Response(JSON.stringify({ error: "Origine invalide." }), {
-      status: 403,
-      headers: {
-        ...securityHeaders(),
-        "Content-Type": "application/json; charset=utf-8",
-      },
-    });
+  const fetchSite = request.headers.get("sec-fetch-site");
+  if (
+    (origin !== null && origin !== new URL(request.url).origin) ||
+    (origin === null && fetchSite !== null && fetchSite !== "same-origin")
+  ) {
+    throw new ApiError("Origine invalide.", 403);
   }
 }
 
@@ -2834,7 +2831,7 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
   if (request.method === "GET" && url.pathname === "/api/admin/overview") {
     const adminUser = await requireAdmin(request, env, db);
     await ensureUserProfile(db, adminUser);
-    return json(await adminOverview(adminUser));
+    return json(adminOverview(adminUser));
   }
 
   if (request.method === "GET" && url.pathname === "/api/admin/usernames") {
@@ -2843,6 +2840,9 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
       .split(",")
       .map((id) => id.trim())
       .filter(Boolean);
+    if (ids.length > 100) {
+      throw new ApiError("Trop d'identifiants demandés.");
+    }
     return json({ names: await adminUsernames(db, ids) });
   }
 
@@ -2850,7 +2850,7 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
     await requireAdmin(request, env, db);
     const targetId = url.searchParams.get("userId")?.trim() ?? "";
     if (!targetId) {
-      return error("userId requis.", 400);
+      throw new ApiError("userId requis.");
     }
     return json(await adminUserGames(db, targetId));
   }
@@ -2998,34 +2998,36 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
     return json(await abandonMastermindGame(db, user));
   }
 
-  return error("Not found", 404);
+  throw new ApiError("Not found", 404);
+}
+
+async function handleApiRequest(request: Request, env: Env, url: URL): Promise<Response> {
+  if (url.pathname === "/api/auth/error") {
+    const redirectURL = new URL("/auth/error", url.origin);
+    redirectURL.search = url.search;
+    return Response.redirect(redirectURL, 302);
+  }
+
+  if (url.pathname.startsWith("/api/auth/")) {
+    await ensureSchema(database(env));
+    return createAuth(env, request).handler(request);
+  }
+
+  return handleApi(request, env);
 }
 
 export default {
   async fetch(request, env): Promise<Response> {
     const url = new URL(request.url);
-    const auth = createAuth(env, request);
-
-    if (url.pathname === "/api/auth/error") {
-      const redirectURL = new URL("/auth/error", url.origin);
-      redirectURL.search = url.search;
-      return Response.redirect(redirectURL.toString(), 302);
-    }
-
-    if (url.pathname.startsWith("/api/auth/")) {
-      await ensureSchema(database(env));
-      return auth.handler(request);
-    }
-
     if (url.pathname.startsWith("/api/")) {
       try {
-        return await handleApi(request, env);
+        return withSecurityHeaders(await handleApiRequest(request, env, url), true);
       } catch (reason) {
-        if (reason instanceof Response) {
-          return reason;
+        if (reason instanceof ApiError) {
+          return withSecurityHeaders(json({ error: reason.message }, reason.status), true);
         }
-        const message = reason instanceof Error ? reason.message : "Server error";
-        return error(message, 500);
+        console.error("Unexpected API failure", reason instanceof Error ? reason.name : typeof reason);
+        return withSecurityHeaders(json({ error: "Erreur interne du serveur." }, 500), true);
       }
     }
 

@@ -11,7 +11,7 @@ import {
   type MastermindColorId,
   type MastermindGameState,
 } from "../../shared/game";
-import { apiJson, useApiResource } from "../lib/api";
+import { ApiHttpError, apiJson, useApiResource } from "../lib/api";
 import { emptyMastermindGame } from "./state";
 
 function randomLocalAnswer(): MastermindColorId[] {
@@ -155,6 +155,9 @@ export function useMastermindGame(enabled: boolean) {
       setLocalError(
         reason instanceof Error ? reason.message : "Impossible d'envoyer ce code.",
       );
+      if (reason instanceof ApiHttpError && reason.status === 409) {
+        await gameResource.refetch();
+      }
     } finally {
       setPendingGuess(false);
     }

@@ -1,23 +1,29 @@
-// Service worker maison (pas de dépendance). Bump la version pour invalider le cache.
-// ponytail: cache simple network-first pour la navigation, stale-while-revalidate pour les assets.
-const CACHE = "smotu-v1";
+const CACHE_PREFIX = "smotu-v";
+const CACHE = `${CACHE_PREFIX}2`;
 const SHELL = "/";
+const PUBLIC_ASSETS = new Set([
+  "/favicon.svg",
+  "/manifest.webmanifest",
+  "/pwa-icon.svg",
+  "/smotucoin.svg",
+]);
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE).then((cache) => cache.add(SHELL)),
+    caches.open(CACHE).then(async (cache) => {
+      await cache.add(new Request(SHELL, { cache: "reload" }));
+      await self.skipWaiting();
+    }),
   );
-  self.skipWaiting();
 });
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches
-      .keys()
-      .then((keys) =>
-        Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key))),
-      )
-      .then(() => self.clients.claim()),
+    caches.keys().then(async (keys) => {
+      const oldCaches = keys.filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE);
+      await Promise.all(oldCaches.map((key) => caches.delete(key)));
+      await self.clients.claim();
+    }),
   );
 });
 
@@ -25,32 +31,50 @@ self.addEventListener("fetch", (event) => {
   const { request } = event;
   const url = new URL(request.url);
 
-  // On ne touche qu'au GET same-origin, jamais l'API.
-  if (request.method !== "GET" || url.origin !== self.location.origin || url.pathname.startsWith("/api/")) {
+  if (
+    request.method !== "GET" ||
+    url.origin !== self.location.origin ||
+    url.pathname === "/api" ||
+    url.pathname.startsWith("/api/")
+  ) {
     return;
   }
 
-  // Navigation: réseau d'abord, repli sur l'app shell en cache (offline).
   if (request.mode === "navigate") {
     event.respondWith(
-      fetch(request).catch(() => caches.match(SHELL).then((hit) => hit ?? Response.error())),
+      fetch(request).catch(async () => {
+        const cache = await caches.open(CACHE);
+        return (await cache.match(SHELL)) ?? Response.error();
+      }),
     );
     return;
   }
 
-  // Assets (build hashé): sert le cache, met à jour en arrière-plan.
+  if (url.search || (!url.pathname.startsWith("/assets/") && !PUBLIC_ASSETS.has(url.pathname))) {
+    return;
+  }
+
+  const cache = caches.open(CACHE);
+  const network = fetch(request);
+  const update = network.then((response) => {
+    const cacheControl = response.headers.get("Cache-Control") ?? "";
+    const contentType = response.headers.get("Content-Type") ?? "";
+
+    if (
+      response.ok &&
+      !response.redirected &&
+      !/\b(?:no-store|private)\b/i.test(cacheControl) &&
+      !contentType.startsWith("text/html")
+    ) {
+      const copy = response.clone();
+      return cache.then((openedCache) => openedCache.put(request, copy));
+    }
+  });
+
+  event.waitUntil(update.catch(() => undefined));
   event.respondWith(
-    caches.match(request).then((cached) => {
-      const network = fetch(request)
-        .then((response) => {
-          if (response.ok) {
-            const copy = response.clone();
-            caches.open(CACHE).then((cache) => cache.put(request, copy));
-          }
-          return response;
-        })
-        .catch(() => cached);
-      return cached ?? network;
-    }),
+    cache.then((openedCache) => openedCache.match(request))
+      .catch(() => undefined)
+      .then((cached) => cached ?? network.catch(() => Response.error())),
   );
 });

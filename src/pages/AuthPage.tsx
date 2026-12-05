@@ -2,14 +2,7 @@ import { useEffect } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { AuthForm, type EmailAuthInput } from "../components/AuthForm";
 import { Panel, SectionKicker, Skeleton } from "../components/ui";
-
-function safeReturnTo(value: string | null): string {
-  if (!value || !value.startsWith("/") || value.startsWith("//")) {
-    return "/profile";
-  }
-
-  return value;
-}
+import { authReturnPath } from "../lib/auth-return";
 
 export function AuthPage({
   loading,
@@ -26,7 +19,7 @@ export function AuthPage({
 }) {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const returnTo = safeReturnTo(searchParams.get("returnTo"));
+  const returnTo = authReturnPath(searchParams.get("returnTo")) ?? "/profile";
 
   useEffect(() => {
     if (signedIn) {

@@ -75,8 +75,11 @@ au premier appel API.
 
 ## Lancer en local
 
+Les outils de développement nécessitent Node.js 22.12 ou une version ultérieure.
+Le fichier `bun.lock` nécessite Bun 1.4 ou une version ultérieure.
+
 ```sh
-npm install
+npm ci
 npm run dev
 ```
 
@@ -124,7 +127,8 @@ utilisateurs connectés sont identifiés avec leur identifiant applicatif.
 ## Commandes utiles
 
 ```sh
-npm exec tsc -- --noEmit
+npm run typecheck
+npm run check:words
 npm run build
 npm run deploy
 npm run db:generate
@@ -175,5 +179,4 @@ wrangler secret put GOOGLE_CLIENT_ID
 wrangler secret put GOOGLE_CLIENT_SECRET
 ```
 
-En local, `GOOGLE_SECRET_ID` est aussi accepté comme alias de
-`GOOGLE_CLIENT_SECRET`.
+En local, configure les mêmes variables dans `.dev.vars`.

@@ -13,7 +13,7 @@ import {
   type GlobalLeaderboardEntry,
   type LeaderboardSet,
 } from "../../shared/game";
-import { apiJson, useApiResource } from "../lib/api";
+import { ApiHttpError, apiJson, useApiResource } from "../lib/api";
 import { emptyGame, emptyLeaderboard, emptyLeaderboards, letterStates } from "./state";
 
 function todayKey(): string {
@@ -155,6 +155,9 @@ export function useDailyGame(enabled: boolean) {
       setLocalError(
         reason instanceof Error ? reason.message : "Impossible d'envoyer ce mot.",
       );
+      if (reason instanceof ApiHttpError && reason.status === 409) {
+        await gameResource.refetch();
+      }
     } finally {
       setPendingGuess("");
     }

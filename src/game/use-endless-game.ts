@@ -15,7 +15,7 @@ import {
   type EndlessGameState,
   type WordLengthOption,
 } from "../../shared/game";
-import { apiJson, useApiResource } from "../lib/api";
+import { ApiHttpError, apiJson, useApiResource } from "../lib/api";
 import { emptyEndlessGame, letterStates } from "./state";
 
 // Manche libre jouée entièrement côté navigateur pour les visiteurs non connectés.
@@ -200,6 +200,9 @@ export function useEndlessGame(signedIn: boolean) {
       setLocalError(
         reason instanceof Error ? reason.message : "Impossible d'envoyer ce mot.",
       );
+      if (reason instanceof ApiHttpError && reason.status === 409) {
+        await gameResource.refetch();
+      }
     } finally {
       setPendingGuess("");
     }

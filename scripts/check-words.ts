@@ -1,7 +1,7 @@
 // Vérifie que chaque mot-réponse (WORDS_BY_LENGTH) existe bien dans le
 // dictionnaire des mots acceptés (VALID_WORDS_BY_LENGTH). Un mot-réponse absent
 // du dictionnaire est indevinable : la saisie du joueur serait refusée.
-// Usage : `bun scripts/check-words.ts`.
+// Usage : `npm run check:words`.
 import { WORDS_BY_LENGTH, WORD_LENGTH_OPTIONS } from "../shared/game";
 import { VALID_WORDS_BY_LENGTH } from "../shared/word-bank";
 
