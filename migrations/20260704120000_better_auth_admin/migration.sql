@@ -1,9 +1,3 @@
-ALTER TABLE `user` ADD COLUMN `role` text DEFAULT 'user';
---> statement-breakpoint
-ALTER TABLE `user` ADD COLUMN `banned` integer DEFAULT 0;
---> statement-breakpoint
-ALTER TABLE `user` ADD COLUMN `banReason` text;
---> statement-breakpoint
-ALTER TABLE `user` ADD COLUMN `banExpires` integer;
---> statement-breakpoint
-ALTER TABLE `session` ADD COLUMN `impersonatedBy` text;
+-- Fresh databases get these columns from the CREATE TABLE statements.
+-- scripts/migrate-d1.mjs adds missing columns to existing databases.
+SELECT 1;

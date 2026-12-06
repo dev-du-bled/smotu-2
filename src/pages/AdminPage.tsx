@@ -12,7 +12,7 @@ import {
   MastermindBoard,
   WordBoard,
 } from "../components/GameReplay";
-import { apiJson, clearApiCache } from "../lib/api";
+import { apiJson } from "../lib/api";
 import { authClient } from "../lib/auth";
 import {
   type AdminUserGame,
@@ -28,7 +28,6 @@ type AdminOverview = {
   };
   currentSession: {
     id: string;
-    token: string;
   };
   today: {
     dateKey: string;
@@ -455,7 +454,6 @@ export function AdminPage({
     try {
       await action();
       if (options.redirectToAuth) {
-        clearApiCache();
         window.location.assign("/auth");
         return;
       }
@@ -873,8 +871,7 @@ export function AdminPage({
                       key={session.id}
                     >
                       {selectedIsSelf &&
-                      (session.id === overview.currentSession.id ||
-                        session.token === overview.currentSession.token) ? (
+                      session.id === overview.currentSession.id ? (
                         <span className="mb-2 inline-flex rounded-md bg-primary px-2 py-1 text-xs font-black uppercase text-primary-foreground">
                           Session actuelle
                         </span>
@@ -917,8 +914,7 @@ export function AdminPage({
                             {
                               redirectToAuth:
                                 selectedIsSelf &&
-                                (session.id === overview.currentSession.id ||
-                                  session.token === overview.currentSession.token),
+                                session.id === overview.currentSession.id,
                             },
                           )
                         }

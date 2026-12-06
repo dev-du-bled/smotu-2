@@ -1,5 +1,7 @@
-import { index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { sql } from "drizzle-orm";
+import { check, index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import type { EndlessGameStatus, MastermindGameStatus } from "../../shared/game";
+import type { PromptDeliveryStatus } from "../../shared/prompt-submission";
 
 export const users = sqliteTable("users", {
   userId: text("user_id").primaryKey(),
@@ -28,8 +30,18 @@ export const dailyGames = sqliteTable(
   },
   (table) => [
     uniqueIndex("daily_games_user_date_idx").on(table.userId, table.dateKey),
+    index("daily_games_date_idx").on(table.dateKey),
     index("daily_games_solved_idx").on(table.solved, table.createdAt),
   ],
+);
+
+export const dailyPuzzles = sqliteTable(
+  "daily_puzzles",
+  {
+    dateKey: text("date_key").notNull().primaryKey(),
+    answer: text("answer"),
+  },
+  (table) => [check("daily_puzzles_answer_length", sql`LENGTH(${table.answer}) = 5`)],
 );
 
 export const endlessGames = sqliteTable(
@@ -125,9 +137,12 @@ export const promptSubmissions = sqliteTable(
     promptCost: integer("prompt_cost").notNull().default(0),
     dateKey: text("date_key").notNull(),
     createdAt: text("created_at").notNull(),
+    deliveryStatus: text("delivery_status").$type<PromptDeliveryStatus>().notNull().default("sent"),
+    deliveryUpdatedAt: text("delivery_updated_at").notNull().default(""),
   },
   (table) => [
     index("prompt_submissions_user_date_idx").on(table.userId, table.dateKey),
+    index("prompt_submissions_delivery_idx").on(table.deliveryStatus, table.deliveryUpdatedAt),
   ],
 );
 

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import type { ShopItem, ShopItemId } from "../../shared/game";
 import { SHOP_ITEMS } from "../../shared/game";
-import { prefetchResource } from "../lib/api";
+import { usePrefetchResource } from "../lib/api";
 import { Button, Dropdown, LogoMark, PointsAmount, Skeleton } from "./ui";
 
 // Thèmes du catalogue, triés pour le menu (theme-default toujours possédé).
@@ -28,15 +28,13 @@ type HeaderProps = {
 
 // Précharge (débounce) la donnée d'une page au survol/focus d'un lien, pour que
 // la navigation trouve un cache déjà chaud plutôt qu'un skeleton.
-function usePrefetchOnHover(paths: readonly string[], enabled = true) {
+function usePrefetchOnHover(path: string, enabled = true) {
+  const prefetch = usePrefetchResource();
   const timer = useRef<number | undefined>(undefined);
-  const key = paths.join("|");
 
   const cancel = useCallback(() => {
     window.clearTimeout(timer.current);
   }, []);
-
-  useEffect(() => cancel, [cancel]);
 
   const start = useCallback(() => {
     if (!enabled) {
@@ -44,11 +42,11 @@ function usePrefetchOnHover(paths: readonly string[], enabled = true) {
     }
     cancel();
     timer.current = window.setTimeout(() => {
-      for (const path of key.split("|")) {
-        prefetchResource(path);
-      }
+      void prefetch(path);
     }, 120);
-  }, [cancel, enabled, key]);
+  }, [cancel, enabled, path, prefetch]);
+
+  useEffect(() => cancel, [cancel, start]);
 
   return {
     onMouseEnter: start,
@@ -446,11 +444,10 @@ export function Header({
   const mobileMenuRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
-  const leaderboardPrefetch = usePrefetchOnHover(["/api/leaderboards"]);
-  const profilePrefetch = usePrefetchOnHover(["/api/profile"], signedIn);
-  const playersPrefetch = usePrefetchOnHover(["/api/players/search?q="], signedIn);
-  const adminPrefetch = usePrefetchOnHover(["/api/admin/overview"], isAdmin);
-  const shopPrefetch = usePrefetchOnHover(["/api/shop"], signedIn);
+  const leaderboardPrefetch = usePrefetchOnHover("/api/leaderboards");
+  const profilePrefetch = usePrefetchOnHover("/api/profile", signedIn);
+  const playersPrefetch = usePrefetchOnHover("/api/players/search?q=", signedIn);
+  const shopPrefetch = usePrefetchOnHover("/api/shop", signedIn);
 
   useEffect(() => {
     if (!mobileOpen) {
@@ -521,7 +518,6 @@ export function Header({
             <NavLink
               className={({ isActive }) => navClass(isActive)}
               to="/admin"
-              {...adminPrefetch}
             >
               Admin
             </NavLink>
@@ -635,7 +631,6 @@ export function Header({
                   className={({ isActive }) => navClass(isActive, true)}
                   to="/admin"
                   onClick={() => setMobileOpen(false)}
-                  {...adminPrefetch}
                 >
                   Admin
                 </NavLink>

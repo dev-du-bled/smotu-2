@@ -14,8 +14,6 @@ import {
 } from "../../shared/game";
 import { emptyGame, letterStates } from "./state";
 
-export const TIMED_GAME_SECONDS = 120;
-
 export type TimedGameConfig = {
   seconds: number;
   maxAttempts: number;

@@ -4,42 +4,51 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "predev": "npm run d1:migrate:local",
     "dev": "vite --host 0.0.0.0",
     "typecheck": "tsc --noEmit",
     "build": "vite build",
+    "test": "node scripts/check-d1-migration.mjs && tsx --test tests/worker.test.ts",
+    "prepreview": "npm run d1:migrate:local",
     "preview": "vite preview --host 0.0.0.0",
     "deploy": "npm run build && npm run d1:migrate:remote && wrangler deploy",
     "db:generate": "drizzle-kit generate",
     "db:push": "drizzle-kit push",
-    "d1:migrate:local": "wrangler d1 migrations apply smotu-db --local",
-    "d1:migrate:remote": "wrangler d1 migrations apply smotu-db --remote",
-    "check:words": "bun scripts/check-words.ts"
+    "d1:migrate:local": "node scripts/migrate-d1.mjs local",
+    "d1:migrate:remote": "node scripts/migrate-d1.mjs remote",
+    "check:words": "tsx scripts/check-words.ts"
   },
   "dependencies": {
-    "@better-auth/i18n": "^1.6.23",
-    "better-auth": "^1.6.23",
+    "@better-auth/i18n": "^1.7.29",
+    "better-auth": "^1.7.29",
     "canvas-confetti": "^1.9.4",
-    "drizzle-orm": "^0.45.2",
-    "posthog-js": "^1.398.0",
-    "react": "^19.2.7",
-    "react-dom": "^19.2.7",
-    "react-router-dom": "^7.18.1",
-    "three": "^0.185.1"
+    "drizzle-orm": "^0.45.4",
+    "posthog-js": "^1.457.11",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.7",
+    "three": "^0.187.0"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "^1.42.4",
-    "@cloudflare/workers-types": "^4.20260701.1",
-    "@tailwindcss/vite": "^4.3.2",
+    "@cloudflare/vite-plugin": "^1.72.1",
+    "@cloudflare/workers-types": "^5.20261203.1",
+    "@tailwindcss/vite": "^4.3.5",
     "@types/canvas-confetti": "^1.9.0",
-    "@types/node": "^26.1.0",
-    "@types/react": "^19.2.17",
-    "@types/react-dom": "^19.2.3",
-    "@types/three": "^0.185.0",
-    "@vitejs/plugin-react": "^6.0.3",
-    "drizzle-kit": "^0.31.10",
-    "tailwindcss": "^4.3.2",
+    "@types/node": "^22.20.7",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@types/three": "^0.187.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "drizzle-kit": "^0.31.11",
+    "tailwindcss": "^4.3.5",
+    "tsx": "^4.23.15",
     "typescript": "^6.0.3",
-    "vite": "^8.1.2",
-    "wrangler": "^4.106.0"
+    "vite": "^8.4.1",
+    "wrangler": "^4.171.0"
+  },
+  "overrides": {
+    "@esbuild-kit/core-utils": {
+      "esbuild": "0.25.12"
+    }
   }
 }

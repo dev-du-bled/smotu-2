@@ -1,12 +1,27 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  createContext,
+  createElement,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 
-export type ApiResource<T> = {
+type ApiResource<T> = {
   data: T;
   error: string;
   loading: boolean;
   refetch: () => Promise<void>;
   setData: (value: T) => void;
 };
+
+export class ApiHttpError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
 
 export async function apiJson<T>(
   path: string,
@@ -21,26 +36,19 @@ export async function apiJson<T>(
     },
   });
 
-  const payload = (await response.json().catch(() => ({}))) as {
-    error?: unknown;
-  };
-
   if (!response.ok) {
+    const payload = (await response.json().catch(() => null)) as { error?: unknown } | null;
     const message =
-      typeof payload.error === "string"
+      typeof payload?.error === "string"
         ? payload.error
         : "Requête impossible.";
-    throw new Error(message);
+    throw new ApiHttpError(message, response.status);
   }
 
-  return payload as T;
+  return response.json().catch(() => {
+    throw new Error("Réponse du serveur invalide.");
+  }) as Promise<T>;
 }
-
-// --- Cache partagé (stale-while-revalidate) --------------------------------
-// On garde la dernière réponse de chaque endpoint en mémoire (et, pour quelques
-// endpoints, dans le navigateur) : à la navigation on réaffiche la donnée cachée
-// immédiatement, sans flicker « 0 -> data », et on ne re-render que si la
-// nouvelle réponse diffère réellement de l'ancienne.
 
 type CacheEntry = {
   data: unknown;
@@ -48,154 +56,114 @@ type CacheEntry = {
   loading: boolean;
 };
 
-const cache = new Map<string, CacheEntry>();
-const inflight = new Map<string, Promise<void>>();
-const listeners = new Map<string, Set<() => void>>();
+// Une instance par compte garde les réponses en mémoire pendant la navigation.
+// Une requête inachevée garde une référence à son cache d'origine.
+function createApiCache() {
+  const entries = new Map<string, CacheEntry>();
+  const inflight = new Map<string, Promise<void>>();
+  const listeners = new Map<string, Set<() => void>>();
 
-// Endpoints dont on garde la dernière valeur dans le navigateur, pour qu'un
-// rechargement complet de la page ne reflashe pas non plus.
-const PERSISTED_PATHS = new Set<string>(["/api/profile"]);
-const PERSIST_PREFIX = "smotu:cache:";
-
-function persistKey(path: string): string {
-  return `${PERSIST_PREFIX}${path}`;
-}
-
-function readPersisted(path: string): CacheEntry | undefined {
-  if (!PERSISTED_PATHS.has(path)) {
-    return undefined;
-  }
-
-  try {
-    const raw = window.localStorage.getItem(persistKey(path));
-    if (!raw) {
-      return undefined;
+  function write(path: string, entry: CacheEntry): void {
+    const current = entries.get(path);
+    if (
+      current?.data === entry.data &&
+      current?.error === entry.error &&
+      current?.loading === entry.loading
+    ) {
+      return;
     }
-    return { data: JSON.parse(raw), error: "", loading: false };
-  } catch {
-    return undefined;
-  }
-}
 
-function getEntry(path: string): CacheEntry | undefined {
-  const entry = cache.get(path);
-  if (entry) {
-    return entry;
+    entries.set(path, entry);
+    listeners.get(path)?.forEach((listener) => listener());
   }
 
-  const persisted = readPersisted(path);
-  if (persisted) {
-    cache.set(path, persisted);
-  }
-  return persisted;
-}
+  function subscribe(path: string, listener: () => void): () => void {
+    const subscribers = listeners.get(path) ?? new Set<() => void>();
+    subscribers.add(listener);
+    listeners.set(path, subscribers);
 
-function emit(path: string): void {
-  listeners.get(path)?.forEach((listener) => listener());
-}
-
-function writeEntry(path: string, entry: CacheEntry): void {
-  cache.set(path, entry);
-
-  if (PERSISTED_PATHS.has(path)) {
-    try {
-      if (entry.data === undefined) {
-        window.localStorage.removeItem(persistKey(path));
-      } else {
-        window.localStorage.setItem(persistKey(path), JSON.stringify(entry.data));
+    return () => {
+      subscribers.delete(listener);
+      if (subscribers.size === 0) {
+        listeners.delete(path);
       }
-    } catch {
-      // Stockage indisponible (mode privé, quota) : on reste en cache mémoire.
+    };
+  }
+
+  function revalidate(path: string): Promise<void> {
+    const pending = inflight.get(path);
+    if (pending) {
+      return pending;
     }
-  }
 
-  emit(path);
-}
+    const data = entries.get(path)?.data;
+    write(path, { data, error: "", loading: data === undefined });
 
-function subscribe(path: string, listener: () => void): () => void {
-  let set = listeners.get(path);
-  if (!set) {
-    set = new Set();
-    listeners.set(path, set);
-  }
-  set.add(listener);
-
-  return () => {
-    set?.delete(listener);
-    if (set && set.size === 0) {
-      listeners.delete(path);
-    }
-  };
-}
-
-function revalidate(path: string): Promise<void> {
-  const pending = inflight.get(path);
-  if (pending) {
-    return pending;
-  }
-
-  const previous = getEntry(path);
-  const hasData = previous !== undefined && previous.data !== undefined;
-
-  // On n'affiche le skeleton (loading) que si on n'a rien à montrer.
-  writeEntry(path, {
-    data: previous?.data,
-    error: "",
-    loading: !hasData,
-  });
-
-  const promise = (async () => {
-    try {
-      const data = await apiJson<unknown>(path);
-      const current = getEntry(path);
-      const changed =
-        !current || JSON.stringify(current.data) !== JSON.stringify(data);
-
-      if (changed) {
-        writeEntry(path, { data, error: "", loading: false });
-      } else {
-        writeEntry(path, { data: current.data, error: "", loading: false });
-      }
-    } catch (reason) {
-      const current = getEntry(path);
-      writeEntry(path, {
-        data: current?.data,
-        error: reason instanceof Error ? reason.message : "Requête impossible.",
-        loading: false,
+    const request = apiJson<unknown>(path)
+      .then((response) => {
+        if (inflight.get(path) !== request) {
+          return;
+        }
+        const previous = entries.get(path)?.data;
+        const unchanged = JSON.stringify(previous) === JSON.stringify(response);
+        write(path, { data: unchanged ? previous : response, error: "", loading: false });
+      })
+      .catch((reason) => {
+        if (inflight.get(path) !== request) {
+          return;
+        }
+        write(path, {
+          data: entries.get(path)?.data,
+          error: reason instanceof Error ? reason.message : "Requête impossible.",
+          loading: false,
+        });
+      })
+      .finally(() => {
+        if (inflight.get(path) === request) {
+          inflight.delete(path);
+        }
       });
-    } finally {
-      inflight.delete(path);
-    }
-  })();
 
-  inflight.set(path, promise);
-  return promise;
+    inflight.set(path, request);
+    return request;
+  }
+
+  function setData(path: string, data: unknown): void {
+    // Une lecture lancée avant la mutation ne doit pas écraser sa réponse.
+    inflight.delete(path);
+    write(path, { data, error: "", loading: false });
+  }
+
+  return { read: (path: string) => entries.get(path), revalidate, subscribe, setData };
 }
 
-// Précharge un endpoint en arrière-plan (ex: au survol d'un lien) pour que la
-// donnée soit déjà chaude au moment de la navigation.
-export function prefetchResource(path: string): void {
-  void revalidate(path);
-}
+const ApiCacheContext = createContext<ReturnType<typeof createApiCache> | null>(null);
 
-// Vide le cache (ex: à la déconnexion) pour ne pas laisser fuiter les données
-// d'un compte vers le suivant.
-export function clearApiCache(): void {
-  const paths = new Set([...cache.keys(), ...PERSISTED_PATHS]);
-  cache.clear();
-  inflight.clear();
+export function ApiCacheProvider({ children, userId }: { children: ReactNode; userId?: string }) {
+  const cache = useMemo(() => createApiCache(), [userId]);
 
-  for (const path of PERSISTED_PATHS) {
+  useEffect(() => {
     try {
-      window.localStorage.removeItem(persistKey(path));
+      window.localStorage.removeItem("smotu:cache:/api/profile");
     } catch {
-      // ignore
+      // Le stockage peut être indisponible.
     }
+  }, []);
+
+  return createElement(ApiCacheContext.Provider, { value: cache }, children);
+}
+
+function useApiCache() {
+  const cache = useContext(ApiCacheContext);
+  if (!cache) {
+    throw new Error("ApiCacheProvider is required");
   }
 
-  for (const path of paths) {
-    emit(path);
-  }
+  return cache;
+}
+
+export function usePrefetchResource() {
+  return useApiCache().revalidate;
 }
 
 export function useApiResource<T>(
@@ -203,64 +171,35 @@ export function useApiResource<T>(
   enabled: boolean,
   fallback: T,
 ): ApiResource<T> {
-  const fallbackRef = useRef(fallback);
-  useEffect(() => {
-    fallbackRef.current = fallback;
-  }, [fallback]);
-
-  const read = useCallback((): {
-    data: T;
-    error: string;
-    loading: boolean;
-  } => {
-    if (!enabled) {
-      return { data: fallbackRef.current, error: "", loading: false };
-    }
-
-    const entry = getEntry(path);
-    if (!entry || entry.data === undefined) {
-      return {
-        data: fallbackRef.current,
-        error: entry?.error ?? "",
-        loading: entry?.loading ?? true,
-      };
-    }
-
-    return { data: entry.data as T, error: entry.error, loading: entry.loading };
-  }, [path, enabled]);
-
-  const [snapshot, setSnapshot] = useState(read);
+  const cache = useApiCache();
+  const subscribe = useCallback(
+    (listener: () => void) => enabled ? cache.subscribe(path, listener) : () => {},
+    [cache, enabled, path],
+  );
+  const read = useCallback(() => enabled ? cache.read(path) : undefined, [cache, enabled, path]);
+  const snapshot = useSyncExternalStore(subscribe, read);
 
   useEffect(() => {
-    setSnapshot(read());
-
-    if (!enabled) {
-      return;
+    if (enabled) {
+      void cache.revalidate(path);
     }
-
-    const unsubscribe = subscribe(path, () => setSnapshot(read()));
-    void revalidate(path);
-    return unsubscribe;
-  }, [path, enabled, read]);
+  }, [cache, enabled, path]);
 
   const refetch = useCallback(async () => {
-    if (!enabled) {
-      return;
+    if (enabled) {
+      await cache.revalidate(path);
     }
-    await revalidate(path);
-  }, [path, enabled]);
+  }, [cache, enabled, path]);
 
   const setData = useCallback(
-    (value: T) => {
-      writeEntry(path, { data: value, error: "", loading: false });
-    },
-    [path],
+    (value: T) => cache.setData(path, value),
+    [cache, path],
   );
 
   return {
-    data: snapshot.data,
-    error: snapshot.error,
-    loading: snapshot.loading,
+    data: snapshot?.data === undefined ? fallback : snapshot.data as T,
+    error: snapshot?.error ?? "",
+    loading: snapshot?.loading ?? enabled,
     refetch,
     setData,
   };

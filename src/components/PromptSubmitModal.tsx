@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { apiJson } from "../lib/api";
+import {
+  isPromptDeliveryUnresolved,
+  type PromptDeliveryStatus,
+  type PromptSubmissionReceipt,
+  type PromptSubmissionResult,
+} from "../../shared/prompt-submission";
+import { ApiHttpError, apiJson } from "../lib/api";
 import { Button, Modal } from "./ui";
 
 declare global {
@@ -16,13 +22,45 @@ declare global {
 
 type PromptConfig = {
   balance: number;
+  latestSubmission: PromptSubmissionReceipt | null;
   maxPerDay: number;
   promptCost: number;
   recaptchaSiteKey: string;
   remainingToday: number;
+  requestedSubmission: PromptSubmissionReceipt | null;
+  unresolvedSubmissions: PromptSubmissionReceipt[];
+};
+
+const deliveryMessage: Record<PromptDeliveryStatus, string> = {
+  pending: "Prompt enregistré. L’envoi à Discord est en attente.",
+  sending: "Prompt enregistré. L’envoi à Discord est en cours.",
+  sent: "Prompt envoyé sur Discord. Les smotucoins ont été débités.",
+  failed: "Discord a refusé le prompt. Les smotucoins sont de nouveau disponibles.",
+  review: "Livraison à vérifier. Les smotucoins restent réservés en attendant la confirmation.",
 };
 
 const RECAPTCHA_SCRIPT_ID = "smotu-recaptcha-script";
+
+function storedPromptRequest(userId: string): string | null {
+  try {
+    return sessionStorage.getItem(`smotu:prompt-request:${userId}`);
+  } catch {
+    return null;
+  }
+}
+
+function storePromptRequest(userId: string, id: string | null): void {
+  try {
+    const key = `smotu:prompt-request:${userId}`;
+    if (id) {
+      sessionStorage.setItem(key, id);
+    } else {
+      sessionStorage.removeItem(key);
+    }
+  } catch {
+    // La référence reste disponible en mémoire si le navigateur bloque le stockage.
+  }
+}
 
 function loadRecaptchaScript(): void {
   if (document.getElementById(RECAPTCHA_SCRIPT_ID)) {
@@ -40,40 +78,58 @@ function loadRecaptchaScript(): void {
 export function PromptSubmitModal({
   onClose,
   open,
-  signedIn,
+  userId,
   onSignIn,
 }: {
   onClose: () => void;
   onSignIn: () => void | Promise<void>;
   open: boolean;
-  signedIn: boolean;
+  userId?: string;
 }) {
   const [config, setConfig] = useState<PromptConfig | null>(null);
   const [prompt, setPrompt] = useState("");
   const [captchaToken, setCaptchaToken] = useState("");
   const [error, setError] = useState("");
-  const [success, setSuccess] = useState("");
   const [loading, setLoading] = useState(false);
   const widgetContainerRef = useRef<HTMLDivElement>(null);
   const widgetIdRef = useRef<number | null>(null);
+  const requestRef = useRef<string | null>(null);
+  const sendingRef = useRef(false);
 
   useEffect(() => {
-    if (!open || !signedIn) {
+    if (!open || !userId) {
       return;
     }
 
+    let active = true;
     setError("");
-    setSuccess("");
-    void apiJson<PromptConfig>("/api/prompt-submissions/config")
-      .then(setConfig)
+    setConfig(null);
+    requestRef.current ??= storedPromptRequest(userId);
+    const configPath = requestRef.current
+      ? `/api/prompt-submissions/config?requestId=${encodeURIComponent(requestRef.current)}`
+      : "/api/prompt-submissions/config";
+    void apiJson<PromptConfig>(configPath)
+      .then((response) => {
+        if (!active) {
+          return;
+        }
+        const receipt = response.requestedSubmission;
+        if (receipt && receipt.id === requestRef.current) {
+          requestRef.current = null;
+          storePromptRequest(userId, null);
+          if (receipt.status !== "failed") {
+            setPrompt("");
+          }
+        }
+        setConfig({ ...response, latestSubmission: receipt ?? response.latestSubmission });
+      })
       .catch((reason) => {
-        setError(
-          reason instanceof Error
-            ? reason.message
-            : "Configuration du formulaire impossible.",
-        );
+        if (active) {
+          setError(reason instanceof Error ? reason.message : "Configuration du formulaire impossible.");
+        }
       });
-  }, [open, signedIn]);
+    return () => { active = false; };
+  }, [open, userId]);
 
   useEffect(() => {
     if (!open || !config?.recaptchaSiteKey) {
@@ -111,44 +167,58 @@ export function PromptSubmitModal({
   }, [config?.recaptchaSiteKey, open]);
 
   async function submitPrompt() {
+    if (!userId || sendingRef.current) {
+      return;
+    }
+    sendingRef.current = true;
     setLoading(true);
     setError("");
-    setSuccess("");
 
     try {
-      const response = await apiJson<{
-        balance: number;
-        promptCost: number;
-        remainingToday: number;
-      }>("/api/prompt-submissions", {
+      const requestId = requestRef.current ?? crypto.randomUUID();
+      requestRef.current = requestId;
+      storePromptRequest(userId, requestId);
+
+      const response = await apiJson<PromptSubmissionResult>("/api/prompt-submissions", {
         method: "POST",
-        body: JSON.stringify({ prompt, captchaToken }),
+        body: JSON.stringify({ prompt: prompt.trim(), captchaToken, requestId }),
       });
-      setPrompt("");
-      setCaptchaToken("");
-      setConfig((current) =>
-        current
-          ? {
-              ...current,
-              balance: response.balance,
-              promptCost: response.promptCost,
-              remainingToday: response.remainingToday,
-            }
-          : current,
-      );
+      requestRef.current = null;
+      storePromptRequest(userId, null);
+      if (response.submission.status !== "failed") {
+        setPrompt("");
+      }
+      setConfig((current) => {
+        if (!current) {
+          return current;
+        }
+        const unresolved = current.unresolvedSubmissions.filter(({ id }) => id !== response.submission.id);
+        if (isPromptDeliveryUnresolved(response.submission.status)) {
+          unresolved.unshift(response.submission);
+        }
+        return {
+          ...current,
+          balance: response.balance,
+          latestSubmission: response.submission,
+          promptCost: response.promptCost,
+          remainingToday: response.remainingToday,
+          unresolvedSubmissions: unresolved,
+        };
+      });
       window.dispatchEvent(new CustomEvent("smotu:score", { detail: { score: 0 } }));
-      setSuccess("Prompt envoyé sur Discord. Les smotucoins ont été débités.");
-      if (widgetIdRef.current !== null && window.grecaptcha) {
-        window.grecaptcha.reset(widgetIdRef.current);
-      }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Envoi impossible.");
+      if (reason instanceof ApiHttpError && reason.status === 409) {
+        setError(`${reason.message} Ferme puis rouvre le formulaire pour vérifier l’envoi précédent.`);
+      } else {
+        setError(reason instanceof Error ? reason.message : "Envoi impossible.");
+      }
+    } finally {
+      sendingRef.current = false;
+      setLoading(false);
+      setCaptchaToken("");
       if (widgetIdRef.current !== null && window.grecaptcha) {
         window.grecaptcha.reset(widgetIdRef.current);
       }
-      setCaptchaToken("");
-    } finally {
-      setLoading(false);
     }
   }
 
@@ -156,9 +226,11 @@ export function PromptSubmitModal({
   const balance = config?.balance ?? 0;
   const promptCost = config?.promptCost ?? 25;
   const canAfford = balance >= promptCost;
+  const isRetry = Boolean(requestRef.current);
   const canSubmit = Boolean(
-    prompt.trim() && captchaToken && remaining > 0 && canAfford && !loading,
+    prompt.trim() && captchaToken && (isRetry || (remaining > 0 && canAfford)) && !loading,
   );
+  const latestSubmission = config?.latestSubmission;
 
   return (
     <Modal
@@ -166,7 +238,7 @@ export function PromptSubmitModal({
       open={open}
       title="Proposer un prompt Codex / Claude Code"
     >
-      {!signedIn ? (
+      {!userId ? (
         <div className="space-y-4">
           <p className="leading-6 text-muted-foreground">
             Connecte-toi pour proposer un prompt. Ça permet de limiter le spam à 3
@@ -225,8 +297,18 @@ export function PromptSubmitModal({
           {error ? (
             <p className="text-sm font-bold text-destructive">{error}</p>
           ) : null}
-          {success ? (
-            <p className="text-sm font-bold text-success">{success}</p>
+          {isRetry ? (
+            <p className="text-sm" role="status">Un nouvel essai réutilisera la référence précédente.</p>
+          ) : null}
+          {latestSubmission && !isPromptDeliveryUnresolved(latestSubmission.status) ? (
+            <p className="text-sm" role="status">{deliveryMessage[latestSubmission.status]}</p>
+          ) : null}
+          {config?.unresolvedSubmissions.length ? (
+            <ul className="space-y-2 text-sm" aria-label="Soumissions en attente">
+              {config.unresolvedSubmissions.map(({ id, status }) => (
+                <li key={id}>{deliveryMessage[status]} <span className="break-all">Référence {id}.</span></li>
+              ))}
+            </ul>
           ) : null}
           <div className="flex flex-wrap gap-3">
             <Button disabled={!canSubmit} type="button" onClick={submitPrompt}>

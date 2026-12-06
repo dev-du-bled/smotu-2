@@ -1,13 +1,6 @@
 import { Link, useSearchParams } from "react-router-dom";
 import { Panel, SectionKicker } from "../components/ui";
-
-function safeReturnTo(value: string | null): string {
-  if (!value || !value.startsWith("/") || value.startsWith("//")) {
-    return "/profile";
-  }
-
-  return value;
-}
+import { authReturnPath } from "../lib/auth-return";
 
 function authErrorCopy(error: string | null): {
   title: string;
@@ -30,7 +23,7 @@ function authErrorCopy(error: string | null): {
 
 export function AuthErrorPage() {
   const [searchParams] = useSearchParams();
-  const returnTo = safeReturnTo(searchParams.get("returnTo"));
+  const returnTo = authReturnPath(searchParams.get("returnTo")) ?? "/profile";
   const error = searchParams.get("error");
   const errorDescription = searchParams.get("error_description");
   const copy = authErrorCopy(error);

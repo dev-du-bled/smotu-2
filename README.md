@@ -9,7 +9,8 @@ jour et la satisfaction de gratter des points quand le mot tombe enfin.
 
 ## Ce que propose Smotu
 
-- **Mot du jour**: une grille quotidienne, plus exigeante, plus rentable.
+- Le **mot du jour** est une grille quotidienne classée pour les joueurs connectés.
+  Les invités peuvent jouer une grille d’entraînement distincte, hors ligne.
 - **Mode libre**: des manches rejouables à volonté, jouables même sans compte
   (en invité, sans sauvegarde), pour continuer après le mot du jour.
 - **Pseudo public**: chaque joueur choisit un pseudo affiché à la place de son
@@ -26,6 +27,10 @@ jour et la satisfaction de gratter des points quand le mot tombe enfin.
 ## Règles du jeu
 
 Le principe est direct: trouver un mot de cinq lettres en six essais.
+
+Le Worker tire et conserve le mot classé pour chaque jour UTC. La solution du
+jour reste réservée aux joueurs qui la trouvent. Les relectures historiques et
+la grille en cours au moment de la migration utilisent leur mot d’origine.
 
 | Couleur | Signification |
 | --- | --- |
@@ -70,16 +75,20 @@ shared/
 ```
 
 Les routes `/api/*` passent par le Worker. Le reste est servi comme une SPA
-React. Le Worker initialise automatiquement les tables et index D1 nécessaires
-au premier appel API.
+React. Les commandes de migration préparent le schéma D1 avant le démarrage ou
+le déploiement.
 
 ## Lancer en local
 
+Les outils de développement nécessitent Node.js 22.12 ou une version ultérieure.
+Le fichier `bun.lock` nécessite Bun 1.4 ou une version ultérieure.
+
 ```sh
-npm install
+npm ci
 npm run dev
 ```
 
+`npm run dev` applique les migrations à la D1 locale avant de démarrer Vite.
 Ouvre ensuite l'URL affichée par Vite, généralement:
 
 ```txt
@@ -103,8 +112,10 @@ Déployer:
 npm run deploy
 ```
 
-`npm run deploy` lance le build, applique les migrations D1 remote puis lance
-`wrangler deploy`.
+`npm run deploy` lance le build, applique les migrations D1 distantes puis lance
+`wrangler deploy`. Pour une ancienne base, la commande de migration recopie
+les coups dans les tables de parties, vérifie la copie et conserve les tables
+sources sous leurs noms préfixés par `legacy_`.
 
 
 ## Analytics PostHog
@@ -121,10 +132,29 @@ VITE_POSTHOG_HOST=https://us.i.posthog.com
 défaut. Les pages vues sont capturées à chaque navigation React Router et les
 utilisateurs connectés sont identifiés avec leur identifiant applicatif.
 
+## Transport post-quantique
+
+Cloudflare termine le TLS de `smotu.fr`. La CI vérifie que le domaine accepte
+TLS 1.3 avec le groupe hybride `X25519MLKEM768`. Le contrôle impose ce groupe
+et vérifie le certificat et le nom du domaine. Il s'exécute aussi chaque
+semaine et peut être relancé à la demande dans GitHub Actions.
+
+```sh
+node scripts/check-pq-tls.mjs
+```
+
+Utilise Node.js avec OpenSSL 3.5 ou une version ultérieure et une connexion
+directe au domaine. Smotu annonce HSTS pour un an. La protection de l'échange
+de clés s'applique aux clients compatibles. L'authentification par certificat
+et les connexions aux services tiers suivent leurs propres garanties.
+
+[Documentation Cloudflare sur le TLS post-quantique](https://developers.cloudflare.com/ssl/post-quantum-cryptography/)
+
 ## Commandes utiles
 
 ```sh
-npm exec tsc -- --noEmit
+npm run typecheck
+npm run check:words
 npm run build
 npm run deploy
 npm run db:generate
@@ -136,13 +166,8 @@ npm run d1:migrate:remote
 `db:generate`, `db:push` et les commandes `d1:migrate:*` restent disponibles
 pour faire évoluer ou diagnostiquer le schéma.
 
-Après le passage à Better Auth, applique les migrations D1 avant de déployer le
-Worker:
-
-```sh
-npm run d1:migrate:local
-npm run d1:migrate:remote
-```
+Pour appliquer les migrations à une base de test locale isolée, lance
+`npm run d1:migrate:local -- --persist-to chemin`.
 
 Pour remettre à zéro la D1 locale:
 
@@ -175,5 +200,32 @@ wrangler secret put GOOGLE_CLIENT_ID
 wrangler secret put GOOGLE_CLIENT_SECRET
 ```
 
-En local, `GOOGLE_SECRET_ID` est aussi accepté comme alias de
-`GOOGLE_CLIENT_SECRET`.
+En local, configure les mêmes variables dans `.dev.vars`.
+
+## Livraison des prompts à Discord
+
+Configure `DISCORD_PROMPT_WEBHOOK_URL` avec l’URL HTTPS du webhook Discord,
+ainsi que `RECAPTCHA_SITE_KEY` et `RECAPTCHA_SECRET_KEY` côté Worker. Le déclencheur
+Cloudflare configuré dans `wrangler.jsonc` reprend toutes les cinq minutes les
+soumissions enregistrées dont l’envoi n’a pas encore commencé.
+
+La soumission réserve les smotucoins et une place dans le quota du jour avant
+l’envoi. Un refus définitif libère la réservation. Si la livraison est incertaine,
+la ligne passe à l’état `review` et garde la réservation. La référence affichée
+au joueur figure aussi dans le message Discord.
+
+Pour rapprocher une soumission `review`, recherche sa référence dans le canal
+Discord. Après confirmation du résultat, mets à jour cette ligne uniquement si
+elle est toujours à l’état `review`. Utilise `sent` si Discord a reçu le message
+ou `failed` si tu confirmes l’échec de la livraison, et renseigne
+`delivery_updated_at` avec l’horodatage UTC de la décision.
+
+Dans la console D1, utilise l’identifiant exact du reçu. Ce rapprochement
+conditionnel ne modifie que la soumission encore à vérifier.
+
+```sql
+UPDATE prompt_submissions
+SET delivery_status = 'sent',
+    delivery_updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+WHERE id = '<référence Smotu>' AND delivery_status = 'review';
+```
