@@ -35,5 +35,8 @@ jobs:
       - name: Validate dictionary
         run: npm run check:words
 
+      - name: Verify D1 migrations and Worker
+        run: npm test
+
       - name: Build
         run: npm run build

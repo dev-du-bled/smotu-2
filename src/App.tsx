@@ -147,11 +147,9 @@ function HomeRoute({ signedIn }: { signedIn: boolean }) {
 
 function PlayRoute({
   confettiSkin,
-  onSignIn,
   signedIn,
 }: {
   confettiSkin?: ShopItemId;
-  onSignIn: () => void | Promise<void>;
   signedIn: boolean;
 }) {
   const daily = useDailyGame(signedIn);
@@ -161,7 +159,6 @@ function PlayRoute({
       playProps={daily.playProps}
       confettiSkin={confettiSkin}
       signedIn={signedIn}
-      onSignIn={onSignIn}
     />
   );
 }
@@ -438,9 +435,9 @@ function AppContent({ session }: { session: ReturnType<typeof authClient.useSess
                 path="/play"
                 element={
                   <PlayRoute
+                    key={user?.id ?? "practice"}
                     confettiSkin={signedIn ? publicAvatar.confettiId : undefined}
                     signedIn={signedIn}
-                    onSignIn={signIn}
                   />
                 }
               />
@@ -559,7 +556,7 @@ function AppContent({ session }: { session: ReturnType<typeof authClient.useSess
               <Route path="*" element={<NotFoundPage />} />
             </Routes>
           </div>
-          <Footer key={user?.id} signedIn={signedIn} onSignIn={signIn} />
+          <Footer key={user?.id} userId={user?.id} onSignIn={signIn} />
         </Surface>
       </Shell>
     </BrowserRouter>

@@ -3,6 +3,7 @@ CREATE TABLE IF NOT EXISTS prompt_submissions (
   user_id TEXT NOT NULL,
   user_name TEXT NOT NULL,
   prompt TEXT NOT NULL,
+  prompt_cost INTEGER NOT NULL DEFAULT 0,
   date_key TEXT NOT NULL,
   created_at TEXT NOT NULL
 );

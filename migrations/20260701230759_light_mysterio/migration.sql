@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS `endless_games` (
 	`answer` text NOT NULL,
 	`status` text DEFAULT 'active' NOT NULL,
 	`score` integer DEFAULT 0 NOT NULL,
+	`attempts` text DEFAULT '[]' NOT NULL,
 	`created_at` text NOT NULL,
 	`updated_at` text NOT NULL
 );

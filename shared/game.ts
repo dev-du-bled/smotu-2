@@ -1256,17 +1256,6 @@ export function smotucoinsEarned(
   );
 }
 
-function hashString(value: string): number {
-  let hash = 2166136261;
-
-  for (let index = 0; index < value.length; index += 1) {
-    hash ^= value.charCodeAt(index);
-    hash = Math.imul(hash, 16777619);
-  }
-
-  return hash >>> 0;
-}
-
 function isWordLengthOption(value: number): value is WordLengthOption {
   return WORD_LENGTH_OPTIONS.includes(value as WordLengthOption);
 }
@@ -1316,10 +1305,6 @@ export function normalizeMastermindGuess(value: unknown): MastermindColorId[] {
     .map((item) => String(item).toUpperCase())
     .filter(isMastermindColorId)
     .slice(0, MASTERMIND_CODE_LENGTH);
-}
-
-export function getWordForDate(dateKey: string): string {
-  return WORDS[hashString(dateKey) % WORDS.length];
 }
 
 export function getPattern(guessValue: string, answerValue: string): TileState[] {

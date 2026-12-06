@@ -58,6 +58,9 @@ function statusText(
     );
   }
   if (game.over) {
+    if (!game.answer) {
+      return "Partie terminée.";
+    }
     if (lossPenalty && lossPenalty > 0) {
       return (
         <span className="inline-flex flex-wrap items-center justify-center gap-1.5">

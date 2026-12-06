@@ -1,5 +1,5 @@
 const CACHE_PREFIX = "smotu-v";
-const CACHE = `${CACHE_PREFIX}2`;
+const CACHE = `${CACHE_PREFIX}3`;
 const SHELL = "/";
 const PUBLIC_ASSETS = new Set([
   "/favicon.svg",
@@ -11,7 +11,18 @@ const PUBLIC_ASSETS = new Set([
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches.open(CACHE).then(async (cache) => {
-      await cache.add(new Request(SHELL, { cache: "reload" }));
+      const shell = await fetch(SHELL, { cache: "reload", credentials: "omit" });
+      if (!shell.ok || shell.redirected || !shell.headers.get("Content-Type")?.startsWith("text/html")) {
+        throw new Error("Impossible de mettre en cache la page d'accueil.");
+      }
+
+      // Vite écrit les chemins de ses scripts et feuilles de style dans le HTML.
+      const html = await shell.clone().text();
+      const assets = new Set(
+        Array.from(html.matchAll(/<(?:script|link)\b[^>]*\b(?:src|href)="(\/assets\/[\w.-]+)"/g), ([, path]) => path),
+      );
+      await cache.addAll(Array.from(assets, (path) => new Request(path, { credentials: "omit" })));
+      await cache.put(SHELL, shell);
       await self.skipWaiting();
     }),
   );

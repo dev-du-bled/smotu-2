@@ -21,10 +21,10 @@ function FooterTitle({ children }: { children: string }) {
 
 export function Footer({
   onSignIn,
-  signedIn,
+  userId,
 }: {
   onSignIn: () => void | Promise<void>;
-  signedIn: boolean;
+  userId?: string;
 }) {
   const [promptOpen, setPromptOpen] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
@@ -84,7 +84,7 @@ export function Footer({
       {rulesOpen ? <RulesModal onClose={() => setRulesOpen(false)} /> : null}
       <PromptSubmitModal
         open={promptOpen}
-        signedIn={signedIn}
+        userId={userId}
         onClose={() => setPromptOpen(false)}
         onSignIn={onSignIn}
       />

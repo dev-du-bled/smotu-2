@@ -11,7 +11,7 @@ function formatDateKey(dateKey: string): string {
 }
 
 const modes = [
-  { code: "01", href: "/play", label: "Le mot du jour", note: "Même mot pour tout le monde", tone: "bg-success" },
+  { code: "01", href: "/play", label: "Le mot du jour", note: "Grille classée avec un compte", tone: "bg-success" },
   { code: "02", href: "/endless", label: "Libre", note: "4 à 8 lettres, sans limite", tone: "bg-warning" },
   { code: "03", href: "/blitz", label: "Blitz", note: "60 secondes · 4 essais", tone: "bg-orange" },
   { code: "04", href: "/timed", label: "Chrono", note: "120 secondes · 6 essais", tone: "bg-orange" },

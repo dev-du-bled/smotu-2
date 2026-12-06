@@ -1,13 +1,12 @@
-import type { FormEvent } from "react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   MAX_ATTEMPTS,
   WORD_LENGTH,
   getPattern,
   getScoreForMode,
-  getWordForDate,
   isKnownWord,
   normalizeGuess,
+  randomWord,
   type Attempt,
   type GameState,
   type GlobalLeaderboardEntry,
@@ -16,17 +15,17 @@ import {
 import { ApiHttpError, apiJson, useApiResource } from "../lib/api";
 import { emptyGame, emptyLeaderboard, emptyLeaderboards, letterStates } from "./state";
 
-function todayKey(): string {
-  return new Date().toISOString().slice(0, 10);
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function todayKey(timestamp = Date.now()): string {
+  return new Date(timestamp).toISOString().slice(0, 10);
 }
 
-function newLocalDailyGame(): GameState {
-  const dateKey = todayKey();
-
+function newPracticeGame(dateKey: string): GameState {
   return {
     ...emptyGame,
     dateKey,
-    answer: getWordForDate(dateKey),
+    answer: randomWord(),
   };
 }
 
@@ -51,16 +50,72 @@ export function useLeaderboards(enabled: boolean) {
 }
 
 export function useDailyGame(enabled: boolean) {
+  const [day, setDay] = useState(todayKey);
+  const activeDay = useRef(day);
+  const pendingRequest = useRef<AbortController | null>(null);
+  const fallback = useMemo(() => ({ ...emptyGame, dateKey: day }), [day]);
   const gameResource = useApiResource<GameState>(
-    "/api/game/daily",
+    // Keep an unfinished read for yesterday out of today's cache entry.
+    `/api/game/daily?date=${day}`,
     enabled,
-    emptyGame,
+    fallback,
   );
-  const [localGame, setLocalGame] = useState<GameState>(newLocalDailyGame);
+  const refetchGame = gameResource.refetch;
+  const [localGame, setLocalGame] = useState(() => newPracticeGame(day));
   const [inputValue, setInputValue] = useState("");
   const [pendingGuess, setPendingGuess] = useState("");
   const [localError, setLocalError] = useState("");
   const [celebrationKey, setCelebrationKey] = useState("");
+
+  useEffect(() => {
+    let timer: number;
+    setPendingGuess("");
+
+    function syncDay() {
+      window.clearTimeout(timer);
+      const currentTime = Date.now();
+      const nextDay = todayKey(currentTime);
+      const changed = nextDay !== activeDay.current;
+      if (changed) {
+        activeDay.current = nextDay;
+        pendingRequest.current?.abort();
+        pendingRequest.current = null;
+        setDay(nextDay);
+        setLocalGame(newPracticeGame(nextDay));
+        setInputValue("");
+        setPendingGuess("");
+        setLocalError("");
+        setCelebrationKey("");
+      }
+      timer = window.setTimeout(syncDay, DAY_MS - currentTime % DAY_MS);
+      return changed;
+    }
+
+    function onVisibilityChange() {
+      if (document.visibilityState === "visible") {
+        syncDay();
+      }
+    }
+
+    function onOnline() {
+      if (!syncDay()) {
+        void refetchGame();
+      }
+    }
+
+    syncDay();
+    window.addEventListener("focus", syncDay);
+    window.addEventListener("online", onOnline);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", syncDay);
+      window.removeEventListener("online", onOnline);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      pendingRequest.current?.abort();
+      pendingRequest.current = null;
+    };
+  }, [refetchGame]);
 
   const game = enabled ? gameResource.data : localGame;
   const visibleAttempts = pendingGuess
@@ -87,13 +142,13 @@ export function useDailyGame(enabled: boolean) {
   const activeRow = Math.min(visibleAttempts.length, game.maxAttempts - 1);
   const progress = Math.round((game.attempts.length / game.maxAttempts) * 100);
   const canSubmit =
-    inputValue.length === game.wordLength && !game.over && !pendingGuess;
+    inputValue.length === game.wordLength && !game.over && !pendingGuess && !gameResource.loading;
 
   async function onSubmit(event?: FormEvent) {
     event?.preventDefault();
     const guess = normalizeGuess(inputValue, game.wordLength);
 
-    if (guess.length !== WORD_LENGTH || game.over || pendingGuess) {
+    if (!canSubmit || pendingRequest.current || guess.length !== WORD_LENGTH || day !== todayKey()) {
       return;
     }
     if (!isKnownWord(guess, game.wordLength)) {
@@ -103,7 +158,7 @@ export function useDailyGame(enabled: boolean) {
 
     if (!enabled) {
       const attemptNumber = game.attempts.length + 1;
-      const answer = game.answer || getWordForDate(game.dateKey);
+      const answer = game.answer;
       const solved = guess === answer;
       const failed = !solved && attemptNumber >= MAX_ATTEMPTS;
       const attempt: Attempt = {
@@ -133,6 +188,9 @@ export function useDailyGame(enabled: boolean) {
       return;
     }
 
+    const request = new AbortController();
+    pendingRequest.current = request;
+    const isCurrentGuess = () => !request.signal.aborted && day === todayKey();
     setLocalError("");
     setPendingGuess(guess);
     setInputValue("");
@@ -140,8 +198,12 @@ export function useDailyGame(enabled: boolean) {
     try {
       const nextGame = await apiJson<GameState>("/api/game/daily/guess", {
         method: "POST",
-        body: JSON.stringify({ guess }),
+        body: JSON.stringify({ guess, dateKey: game.dateKey }),
+        signal: request.signal,
       });
+      if (!isCurrentGuess() || nextGame.dateKey !== game.dateKey) {
+        return;
+      }
       const winningAttempt = nextGame.attempts.find((attempt) => attempt.solved);
 
       gameResource.setData(nextGame);
@@ -151,15 +213,21 @@ export function useDailyGame(enabled: boolean) {
         notifyScore(winningAttempt.score);
       }
     } catch (reason) {
+      if (!isCurrentGuess()) {
+        return;
+      }
       setInputValue(guess);
       setLocalError(
         reason instanceof Error ? reason.message : "Impossible d'envoyer ce mot.",
       );
       if (reason instanceof ApiHttpError && reason.status === 409) {
-        await gameResource.refetch();
+        await refetchGame();
       }
     } finally {
-      setPendingGuess("");
+      if (pendingRequest.current === request) {
+        pendingRequest.current = null;
+        setPendingGuess("");
+      }
     }
   }
 
@@ -171,7 +239,7 @@ export function useDailyGame(enabled: boolean) {
       activeRow,
       canSubmit,
       celebrationKey,
-      debugAnswer: game.answer || getWordForDate(game.dateKey),
+      debugAnswer: game.answer || undefined,
       game,
       inputValue,
       localError,

@@ -1,1 +1,3 @@
-ALTER TABLE prompt_submissions ADD COLUMN prompt_cost INTEGER NOT NULL DEFAULT 0;
+-- Fresh databases get this column from CREATE TABLE. The migration command
+-- also adds it to older databases if the column is missing.
+SELECT 1;
